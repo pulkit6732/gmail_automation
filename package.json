@@ -1,0 +1,13 @@
+{
+  "name": "gitam-email-automation",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test:unit": "node --test verify_script.test.js",
+    "test:e2e": "playwright test",
+    "simulator": "node simulator/server.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0"
+  }
+}

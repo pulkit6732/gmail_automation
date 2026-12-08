@@ -1,0 +1,15 @@
+# Dependencies & Playwright artifacts
+node_modules/
+test-results/
+playwright-report/
+blob-report/
+
+# Local personal config & clasp credentials (never commit real emails/IDs)
+config.json
+.clasp.json
+
+# Archives & logs
+*.zip
+*.log
+.DS_Store
+Thumbs.db

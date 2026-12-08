@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GITAM Email Automation — Sheet & Apps Script Simulator</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --border: #d8e0ea;
+      --text: #162235;
+      --muted: #5a6a80;
+      --accent: #0b63ce;
+      --accent-hover: #084da3;
+      --success: #147d44;
+      --warn: #b45309;
+      --danger: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    .subtitle { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
+    .grid {
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      margin: 8px 0 4px;
+      color: var(--muted);
+    }
+    input[type="text"], input[type="number"], textarea {
+      width: 100%;
+      padding: 7px 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    textarea { min-height: 76px; resize: vertical; }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    button {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      border-radius: 6px;
+      padding: 7px 11px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover { background: var(--accent-hover); }
+    button.danger {
+      color: var(--danger);
+      border-color: #f3c4c4;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .stat {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+    .stat-val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 6px 8px;
+      text-align: left;
+    }
+    th { background: #eef3f9; font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .badge-test { background: #fef3c7; color: var(--warn); }
+    .badge-sent { background: #dcfce7; color: var(--success); }
+    .alert {
+      padding: 9px 11px;
+      border-radius: 6px;
+      font-size: 13px;
+      margin-bottom: 12px;
+      display: none;
+    }
+    .alert.error { display: block; background: #fee2e2; color: var(--danger); border: 1px solid #fecaca; }
+    .alert.info { display: block; background: #e0f2fe; color: #075985; border: 1px solid #bae6fd; }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      max-height: 180px;
+      overflow: auto;
+      margin: 0;
+    }
+  </style>
+</head>
+<body>
+  <h1>GITAM 24/7 Email Automation Simulator</h1>
+  <div class="subtitle">Executes real <code>Code.gs</code> logic against an interactive Sheet (A: Name, B: Email, C: Status, D: Sent At)</div>
+
+  <div id="banner" class="alert" role="status"></div>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="stat-label">Mode</div>
+      <div class="stat-val" id="stat-mode">TEST_MODE</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Remaining Quota</div>
+      <div class="stat-val" id="stat-quota">1500</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Active 15m Triggers</div>
+      <div class="stat-val" id="stat-triggers">0</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Flushes / Sleeps</div>
+      <div class="stat-val" id="stat-flushes">0 / 0</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h2>Configuration (Code.gs CONFIG)</h2>
+        <label><input type="checkbox" id="cfg-test-mode" /> TEST_MODE (Phase 1 Safety Lock)</label>
+        <label for="cfg-sender-name">SENDER_NAME</label>
+        <input type="text" id="cfg-sender-name" />
+        <label for="cfg-test-emails">TEST_EMAILS (comma-separated)</label>
+        <input type="text" id="cfg-test-emails" />
+        <label for="cfg-subject">SUBJECT_TEMPLATE</label>
+        <input type="text" id="cfg-subject" />
+        <label for="cfg-body">BODY_TEMPLATE</label>
+        <textarea id="cfg-body"></textarea>
+        <label for="cfg-quota">Simulated Daily Quota</label>
+        <input type="number" id="cfg-quota" />
+        <div class="row">
+          <button id="btn-save-config">Save Config</button>
+          <button id="btn-reset" class="danger">Reset State</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Apps Script Actions</h2>
+        <div class="row">
+          <button id="btn-run-batch" class="primary">Run sendAutomatedBatch()</button>
+        </div>
+        <div class="row">
+          <button id="btn-install-trigger">Run installTrigger()</button>
+          <button id="btn-uninstall-trigger">Run uninstallTriggers()</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Add Student Row</h2>
+        <label for="new-name">Name</label>
+        <input type="text" id="new-name" placeholder="Student Name (leave blank to test fallback)" />
+        <label for="new-email">Email</label>
+        <input type="text" id="new-email" placeholder="student@gitam.edu" />
+        <div class="row">
+          <button id="btn-add-row">Append Row</button>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <h2>Google Sheet (Sheet1 — Columns A:D)</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>A: Name</th>
+              <th>B: Email</th>
+              <th>C: Status</th>
+              <th>D: Sent At</th>
+            </tr>
+          </thead>
+          <tbody id="sheet-body"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Simulated Outbound Emails (<span id="inbox-count">0</span>)</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>To</th>
+              <th>From Name</th>
+              <th>Subject</th>
+              <th>Body</th>
+            </tr>
+          </thead>
+          <tbody id="inbox-body"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Execution Logs &amp; Delay Telemetry</h2>
+        <pre id="logs-pre"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    async function api(url, method = 'GET', body) {
+      const res = await fetch(url, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return res.json();
+    }
+
+    function showBanner(type, text) {
+      const el = document.getElementById('banner');
+      el.className = `alert ${type}`;
+      el.textContent = text;
+    }
+
+    function clearBanner() {
+      const el = document.getElementById('banner');
+      el.className = 'alert';
+      el.textContent = '';
+    }
+
+    function render(state) {
+      const cfg = state.configOverrides;
+      document.getElementById('cfg-test-mode').checked = Boolean(cfg.TEST_MODE);
+      document.getElementById('cfg-sender-name').value = cfg.SENDER_NAME || '';
+      document.getElementById('cfg-test-emails').value = (cfg.TEST_EMAILS || []).join(', ');
+      document.getElementById('cfg-subject').value = cfg.SUBJECT_TEMPLATE || '';
+      document.getElementById('cfg-body').value = cfg.BODY_TEMPLATE || '';
+      document.getElementById('cfg-quota').value = state.quota;
+
+      document.getElementById('stat-mode').textContent = cfg.TEST_MODE ? 'TEST_MODE (Phase 1)' : 'LIVE_MODE (Phase 2)';
+      document.getElementById('stat-quota').textContent = String(state.quota);
+      document.getElementById('stat-triggers').textContent = String(state.triggers.length);
+      document.getElementById('stat-flushes').textContent = `${state.flushCount} / ${state.sleeps.length}`;
+
+      const sheetBody = document.getElementById('sheet-body');
+      sheetBody.innerHTML = '';
+      state.rows.slice(1).forEach((r, idx) => {
+        const tr = document.createElement('tr');
+        tr.setAttribute('data-row-index', String(idx + 2));
+        const status = r[2] || '';
+        const badgeClass = status === 'TEST_SENT' ? 'badge-test' : (status === 'SENT' ? 'badge-sent' : '');
+        tr.innerHTML = `
+          <td>${idx + 2}</td>
+          <td>${escapeHtml(r[0] || '')}</td>
+          <td>${escapeHtml(r[1] || '')}</td>
+          <td>${status ? `<span class="badge ${badgeClass}">${escapeHtml(status)}</span>` : ''}</td>
+          <td>${escapeHtml(r[3] || '')}</td>
+        `;
+        sheetBody.appendChild(tr);
+      });
+
+      const inboxBody = document.getElementById('inbox-body');
+      inboxBody.innerHTML = '';
+      document.getElementById('inbox-count').textContent = String(state.sentEmails.length);
+      state.sentEmails.forEach((mail, idx) => {
+        const tr = document.createElement('tr');
+        tr.setAttribute('data-mail-index', String(idx));
+        tr.innerHTML = `
+          <td>${escapeHtml(mail.to)}</td>
+          <td>${escapeHtml(mail.name || '')}</td>
+          <td>${escapeHtml(mail.subject)}</td>
+          <td><pre style="margin:0;white-space:pre-wrap;">${escapeHtml(mail.body)}</pre></td>
+        `;
+        inboxBody.appendChild(tr);
+      });
+
+      const logLines = [
+        ...state.logs,
+        `--- Sleep delays recorded (ms): [${state.sleeps.join(', ')}] ---`,
+      ];
+      document.getElementById('logs-pre').textContent = logLines.join('\n');
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    async function saveConfig() {
+      clearBanner();
+      const testEmails = document.getElementById('cfg-test-emails').value
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const data = await api('/api/config', 'POST', {
+        quota: Number(document.getElementById('cfg-quota').value),
+        configOverrides: {
+          TEST_MODE: document.getElementById('cfg-test-mode').checked,
+          SENDER_NAME: document.getElementById('cfg-sender-name').value,
+          TEST_EMAILS: testEmails,
+          SUBJECT_TEMPLATE: document.getElementById('cfg-subject').value,
+          BODY_TEMPLATE: document.getElementById('cfg-body').value,
+        },
+      });
+      render(data.state);
+      showBanner('info', 'Configuration saved.');
+    }
+
+    document.getElementById('btn-save-config').addEventListener('click', saveConfig);
+
+    document.getElementById('btn-reset').addEventListener('click', async () => {
+      clearBanner();
+      const data = await api('/api/reset', 'POST', {});
+      render(data.state);
+      showBanner('info', 'Simulator reset to defaults.');
+    });
+
+    document.getElementById('btn-add-row').addEventListener('click', async () => {
+      clearBanner();
+      const name = document.getElementById('new-name').value;
+      const email = document.getElementById('new-email').value;
+      const data = await api('/api/rows', 'POST', { name, email });
+      document.getElementById('new-name').value = '';
+      document.getElementById('new-email').value = '';
+      render(data.state);
+    });
+
+    document.getElementById('btn-run-batch').addEventListener('click', async () => {
+      await saveConfig();
+      const data = await api('/api/run', 'POST', {});
+      render(data.state);
+      if (!data.ok) {
+        showBanner('error', data.error);
+      } else {
+        showBanner('info', `Run finished: ${JSON.stringify(data.result)}`);
+      }
+    });
+
+    document.getElementById('btn-install-trigger').addEventListener('click', async () => {
+      await saveConfig();
+      const data = await api('/api/trigger/install', 'POST', {});
+      render(data.state);
+      if (!data.ok) {
+        showBanner('error', data.error);
+      } else {
+        showBanner('info', '15-minute trigger installed.');
+      }
+    });
+
+    document.getElementById('btn-uninstall-trigger').addEventListener('click', async () => {
+      clearBanner();
+      const data = await api('/api/trigger/uninstall', 'POST', {});
+      render(data.state);
+      showBanner('info', `Removed ${data.removed} trigger(s).`);
+    });
+
+    api('/api/state').then(render);
+  </script>
+</body>
+</html>
