@@ -27,14 +27,21 @@ function createDefaultState() {
     triggers: [],
     scriptProperties: {},
     configOverrides: {
-      // The simulator uses a simple 4-column sheet (A Name, B Email, C Status, D Sent At).
+      // The simulator uses a simple sheet (A Name, B Email, C Status, D Sent At, E Sent By)
+      // and switches off warm-up, pacing and sending hours so results don't depend on the clock.
       NAME_COLUMN: 'A',
       EMAIL_COLUMN: 'B',
       STATUS_COLUMN: 'C',
       SENT_AT_COLUMN: 'D',
+      SENT_BY_COLUMN: 'E',
       NAME_FALLBACK: 'Student',
+      WARMUP: false,
+      EVEN_PACING: false,
+      ACTIVE_WINDOW_ENABLED: false,
+      MAX_PER_RUN: 10,
+      MIN_DELAY_SECONDS: 3,
+      MAX_DELAY_SECONDS: 6,
       TEST_MODE: true,
-      SENDER_EMAIL: 'events@gitam.edu',
       SENDER_NAME: 'GITAM Events Team',
       SHEET_TAB_NAME: 'Sheet1',
       TEST_EMAILS: ['tester1@gitam.edu', 'tester2@gmail.com'],
@@ -147,6 +154,9 @@ function loadGasRuntime() {
   };
 
   global.Session = {
+    getEffectiveUser() {
+      return { getEmail: () => simState.activeEmail };
+    },
     getActiveUser() {
       return {
         getEmail() {
@@ -250,6 +260,7 @@ const server = http.createServer(async (req, res) => {
         if (Array.isArray(body.rows)) simState.rows = body.rows;
         if (typeof body.quota === 'number') simState.quota = body.quota;
         if (typeof body.fastSleep === 'boolean') simState.fastSleep = body.fastSleep;
+        if (typeof body.activeEmail === 'string') simState.activeEmail = body.activeEmail;
         if (body.configOverrides) {
           Object.assign(simState.configOverrides, body.configOverrides);
         }

@@ -1,15 +1,16 @@
 ﻿<#
 .SYNOPSIS
-  Windows setup for the GITAM 24/7 mailer.
+  Optional Windows helper for the GITAM 24/7 mailer.
 .DESCRIPTION
-  Checks Node.js, installs test dependencies, creates config.json and message.txt from the
-  templates if they are missing, optionally installs @google/clasp, and runs the tests.
-  Sending itself runs in Google's cloud; this PC is only used to build and deploy.
+  You do NOT need this to send emails. Sending runs inside Google Sheets.
+  This script can:
+    -CopyCode      copy Code.gs to the clipboard, ready to paste into Apps Script
+    (default)      install the test tools and run the automatic tests
+    -InstallClasp  also install Google's clasp command-line tool
 #>
 
 param(
-  [ValidateSet('gitam', 'gmail')]
-  [string]$AccountMode = 'gitam',
+  [switch]$CopyCode,
   [switch]$InstallClasp,
   [switch]$SkipTests
 )
@@ -17,48 +18,35 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
-Write-Host "=== GITAM 24/7 Mailer - Windows setup ===" -ForegroundColor Cyan
+if ($CopyCode) {
+  Get-Content -Raw -Encoding UTF8 ".\Code.gs" | Set-Clipboard
+  Write-Host "Code.gs is now on your clipboard. In Apps Script: select all (Ctrl+A), paste (Ctrl+V), save (Ctrl+S)." -ForegroundColor Green
+  exit 0
+}
 
-# 1. Node.js
+Write-Host "=== GITAM 24/7 Mailer - test setup ===" -ForegroundColor Cyan
+
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   Write-Error "Node.js is not installed. Install Node.js LTS (v20 or newer) from https://nodejs.org/ and run this again."
 }
 Write-Host "Node.js: $(node --version)"
-Write-Host "npm:     $(npm --version)"
 
-# 2. Browser for the Playwright tests (optional)
 $hasChrome = (Test-Path "C:\Program Files\Google\Chrome\Application\chrome.exe") -or (Test-Path "${env:LOCALAPPDATA}\Google\Chrome\Application\chrome.exe")
 if (-not $hasChrome) {
-  Write-Warning "Google Chrome not found. Browser tests will fail until Chrome is installed (or run: npx playwright install chromium)."
+  Write-Warning "Google Chrome not found. Browser tests will be skipped (install Chrome to run them)."
 }
 
-# 3. npm packages
-Write-Host "`nInstalling npm packages..." -ForegroundColor Yellow
+Write-Host "`nInstalling test tools (npm install)..." -ForegroundColor Yellow
 npm install
 if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
 
-# 4. Optional clasp CLI
 if ($InstallClasp) {
-  Write-Host "`nInstalling @google/clasp globally..." -ForegroundColor Yellow
+  Write-Host "`nInstalling @google/clasp..." -ForegroundColor Yellow
   npm install -g @google/clasp
   if ($LASTEXITCODE -ne 0) { throw "clasp installation failed." }
-  Write-Host "clasp installed. Run 'clasp login' and sign in with the SENDING @gitam.edu account."
+  Write-Host "Done. Turn on 'Google Apps Script API' at https://script.google.com/home/usersettings, then run: clasp login"
 }
 
-# 5. Local, git-ignored settings
-$templateFile = if ($AccountMode -eq 'gmail') { ".\config.gmail.template.json" } else { ".\config.gitam.template.json" }
-if (-not (Test-Path ".\config.json")) {
-  Copy-Item $templateFile ".\config.json"
-  Write-Host "`nCreated config.json from $templateFile" -ForegroundColor Green
-} else {
-  Write-Host "`nKeeping existing config.json"
-}
-if (-not (Test-Path ".\message.txt")) {
-  Copy-Item ".\message.example.txt" ".\message.txt"
-  Write-Host "Created message.txt from message.example.txt" -ForegroundColor Green
-}
-
-# 6. Tests
 if (-not $SkipTests) {
   Write-Host "`nRunning unit tests..." -ForegroundColor Yellow
   npm run test:unit
@@ -66,12 +54,9 @@ if (-not $SkipTests) {
   if ($hasChrome) {
     Write-Host "`nRunning browser tests..." -ForegroundColor Yellow
     npm run test:e2e
-    if ($LASTEXITCODE -ne 0) { throw "Playwright tests failed." }
+    if ($LASTEXITCODE -ne 0) { throw "Browser tests failed." }
   }
 }
 
-Write-Host "`n=== Setup complete ===" -ForegroundColor Green
-Write-Host "Next:"
-Write-Host "  1. Edit config.json (sender, Sheet URL, test emails, subject) and message.txt (email body)."
-Write-Host "  2. Run: npm run build      -> creates build\Code.gs"
-Write-Host "  3. Paste build\Code.gs into the Sheet's Extensions > Apps Script (or: clasp push). See README.md."
+Write-Host "`n=== All good ===" -ForegroundColor Green
+Write-Host "To install the mailer, follow README.md, Part A. Tip: '.\setup-windows.ps1 -CopyCode' copies Code.gs for pasting."

@@ -50,7 +50,7 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     expect(delayMs).toBeLessThanOrEqual(6000);
   });
 
-  test('Phase 2: LIVE_MODE enforces BATCH_SIZE=10, skips sent/invalid rows, falls back blank name to Student, and installs deduplicated 15m trigger', async ({ page, request }) => {
+  test('Phase 2: LIVE_MODE enforces MAX_PER_RUN=10, skips sent/invalid rows, falls back blank name to Student, and installs deduplicated 15m trigger', async ({ page, request }) => {
     const rows = [
       ['Name', 'Email', 'Status', 'Sent At'],
       ['Already Sent', 'done@gitam.edu', 'SENT', '2026-12-07T09:00:00.000Z'],
@@ -96,8 +96,8 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     // Invalid email row is marked so it is visible in the sheet
     await expect(page.locator('#sheet-body tr[data-row-index="3"] td').nth(3)).toHaveText('INVALID_EMAIL');
 
-    // One flush per sent email (+1 for the invalid mark) and 9 randomized delays (3000..6000 ms)
-    await expect(page.locator('#stat-flushes')).toHaveText('11 / 9');
+    // One flush per sent email, +1 for the new Sent By column title, +1 for the invalid mark; 9 random delays (3000..6000 ms)
+    await expect(page.locator('#stat-flushes')).toHaveText('12 / 9');
     const logsText = await page.locator('#logs-pre').textContent();
     const match = logsText.match(/Sleep delays recorded \(ms\): \[([^\]]+)\]/);
     expect(match).not.toBeNull();
@@ -166,7 +166,7 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     expect(elapsed).toBeLessThan(8500);
   });
 
-  test('Daily cap (MAX_DAILY_SENDS) and Active Time Window protect account from Workspace blocks', async ({ page, request }) => {
+  test('Per-sender daily limit and sending hours protect the account', async ({ page, request }) => {
     await request.post('/api/reset', {
       data: {
         rows: [
@@ -177,7 +177,7 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
         ],
         configOverrides: {
           TEST_MODE: false,
-          MAX_DAILY_SENDS: 2,
+          DEFAULT_SENDER_DAILY_LIMIT: 2,
           ACTIVE_WINDOW_ENABLED: false,
         },
       },
@@ -189,10 +189,11 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     await expect(page.locator('#banner')).toContainText('"sentCount":2');
     await expect(page.locator('#sheet-body tr[data-row-index="4"] td').nth(3)).toHaveText('');
 
-    // Second run on same day sends 0 because MAX_DAILY_SENDS=2 is reached
+    // Second run on same day sends 0 because DEFAULT_SENDER_DAILY_LIMIT=2 is reached (counted from the sheet)
     await page.click('#btn-run-batch');
     await expect(page.locator('#banner')).toContainText('"sentCount":0');
-    await expect(page.locator('#logs-pre')).toContainText('daily cap reached (2/2)');
+    await expect(page.locator('#banner')).toContainText('DAILY_LIMIT_REACHED');
+    await expect(page.locator('#logs-pre')).toContainText('Daily limit reached for events@gitam.edu: 2/2');
 
     // Enable active time window excluding current IST hour -> SKIPPED_OUTSIDE_WINDOW
     const currentHour = Number(
@@ -219,10 +220,11 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     await expect(page.locator('#banner')).toContainText('SKIPPED_OUTSIDE_WINDOW');
   });
 
-  test('Personal @gmail.com profile respects lower daily quota (100/day) with safe MIN_QUOTA_BUFFER=15', async ({ page, request }) => {
+  test('A personal @gmail.com sender automatically uses the smaller quota buffer (15)', async ({ page, request }) => {
     await request.post('/api/reset', {
       data: {
         quota: 16,
+        activeEmail: 'events.club@gmail.com',
         rows: [
           ['Name', 'Email', 'Status', 'Sent At'],
           ['G1', 'g1@gitam.edu', '', ''],
@@ -231,11 +233,7 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
         ],
         configOverrides: {
           TEST_MODE: false,
-          ACCOUNT_MODE: 'gmail.com',
-          SENDER_EMAIL: 'events@gitam.edu',
-          BATCH_SIZE: 5,
-          MIN_QUOTA_BUFFER: 15,
-          MAX_DAILY_SENDS: 75,
+          MAX_PER_RUN: 5,
         },
       },
     });
