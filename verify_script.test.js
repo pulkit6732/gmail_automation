@@ -481,6 +481,20 @@ test('If recording SENT fails after an email went out, everything pauses so nobo
   assert.equal(state.sentEmails.length, 1, 'row 2 must not be re-sent while paused');
 });
 
+test('If saving (flush) fails right after an email went out, everything pauses so nobody is mailed twice', () => {
+  const { script, state } = createHarness({ initialRows: people(3) });
+  script.CONFIG.TEST_MODE = false;
+  global.SpreadsheetApp.flush = () => { throw new Error('Service Spreadsheets failed while accessing document'); };
+
+  assert.throws(() => script.sendAutomatedBatch(), /Sheet write failed \(row 2 -> SENT - the email to row 2 WAS sent.*Mailer paused/);
+  assert.equal(state.sentEmails.length, 1);
+  assert.match(JSON.parse(state.scriptProperties.MAILER_PAUSE).reason, /Sheet write failed/);
+
+  global.SpreadsheetApp.flush = () => {};
+  assert.equal(script.sendAutomatedBatch().status, 'SKIPPED_PAUSED');
+  assert.equal(state.sentEmails.length, 1, 'no re-send while paused');
+});
+
 // ---------------------------------------------------------------------------
 // Settings tab and setup
 // ---------------------------------------------------------------------------

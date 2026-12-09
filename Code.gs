@@ -453,8 +453,7 @@ function processLiveBatch_(sheet, data, sender, startTime) {
     const result = sendOne_(email, fields);
 
     if (result.ok) {
-      writeStatus_(sheet, rowNumber, cols, STATUS.SENT, true, sender.email);
-      SpreadsheetApp.flush(); // crash-safe: recorded before the next email
+      writeStatus_(sheet, rowNumber, cols, STATUS.SENT, true, sender.email, true); // saved before the next email
       handled.add(email);
       sentCount++;
       failStreak = [];
@@ -464,8 +463,7 @@ function processLiveBatch_(sheet, data, sender, startTime) {
 
     errorCount++;
     failStreak.push(rowNumber);
-    writeStatus_(sheet, rowNumber, cols, STATUS.ERROR_PREFIX + result.message.slice(0, 120), true, sender.email);
-    SpreadsheetApp.flush();
+    writeStatus_(sheet, rowNumber, cols, STATUS.ERROR_PREFIX + result.message.slice(0, 120), true, sender.email, true);
     Logger.log(`Row ${rowNumber}: ERROR -> ${email}: ${result.message}`);
 
     const accountLevel = isAccountLevelError_(result.message);
@@ -485,7 +483,7 @@ function processLiveBatch_(sheet, data, sender, startTime) {
     }
   }
 
-  if (markedCount > 0) SpreadsheetApp.flush();
+  if (markedCount > 0) guardSheetWrite_('save INVALID_EMAIL / DUPLICATE marks', () => SpreadsheetApp.flush());
 
   const remainingQuota = MailApp.getRemainingDailyQuota();
   Logger.log(
@@ -888,7 +886,7 @@ function ensureStatusHeaders_(sheet, data) {
       );
     }
   }
-  if (wrote) SpreadsheetApp.flush();
+  if (wrote) guardSheetWrite_('save column titles', () => SpreadsheetApp.flush());
 }
 
 function columnLetter_(n) {
@@ -901,10 +899,14 @@ function columnLetter_(n) {
   return s;
 }
 
-function writeStatus_(sheet, rowNumber, cols, status, withTime, sentBy) {
+/** Writes Status / Sent At / Sent By. With flush = true the write is also committed (flush) inside the guard. */
+function writeStatus_(sheet, rowNumber, cols, status, withTime, sentBy, flush) {
   const values = [[cols.status, status], [cols.sentAt, withTime ? new Date() : ''], [cols.sentBy, sentBy || '']];
   const hint = status === STATUS.SENT ? ` - the email to row ${rowNumber} WAS sent; type SENT in its Status cell` : '';
-  guardSheetWrite_(`row ${rowNumber} -> ${status}${hint}`, () => writeCells_(sheet, rowNumber, values));
+  guardSheetWrite_(`row ${rowNumber} -> ${status}${hint}`, () => {
+    writeCells_(sheet, rowNumber, values);
+    if (flush) SpreadsheetApp.flush(); // Sheets may only fail here, so it must be inside the guard
+  });
 }
 
 function clearStatus_(sheet, rowNumber, cols) {
