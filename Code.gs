@@ -83,6 +83,14 @@ const STATUS = {
 const ALLOWED_TRIGGER_MINUTES = [1, 5, 10, 15, 30];
 const PAUSE_KEY = 'MAILER_PAUSE';
 
+// Common misspellings seen in real lists; each one would otherwise bounce and hurt sender reputation.
+const DOMAIN_TYPOS = {
+  'gamil.com': 'gmail.com', 'gmai.com': 'gmail.com', 'gmil.com': 'gmail.com', 'gmial.com': 'gmail.com',
+  'gmal.com': 'gmail.com', 'gmaill.com': 'gmail.com', 'gmail.om': 'gmail.com', 'gmail.co': 'gmail.com',
+  'gmail.con': 'gmail.com', 'gmail.cm': 'gmail.com', 'gmail.gmail.com': 'gmail.com', 'gmai.l.com': 'gmail.com',
+  'yahoo.con': 'yahoo.com', 'yaho.com': 'yahoo.com', 'yahoo.cm': 'yahoo.com', 'rediffmail.con': 'rediffmail.com',
+};
+
 // ---------------------------------------------------------------------------
 // Menu & manual helpers
 // ---------------------------------------------------------------------------
@@ -306,16 +314,16 @@ function processLiveBatch_(sheet, data, startTime) {
     const accountLevel = isAccountLevelError_(result.message);
     const limit = Number(CONFIG.MAX_CONSECUTIVE_ERRORS || 0);
     if (accountLevel || (limit > 0 && failStreak.length >= limit)) {
+      const reason = accountLevel
+        ? `Google refused sending (${result.message.slice(0, 100)})`
+        : `${failStreak.length} sends failed in a row (last: ${result.message.slice(0, 100)})`;
+      pauseMailer_(reason, accountLevel); // pause first, so later runs stop even if the sheet write below fails
       // Nothing was sent to these rows, so put them back in the queue instead of losing them.
       for (const r of failStreak) {
         sheet.getRange(r, cols.status, 1, 1).setValues([['']]);
         sheet.getRange(r, cols.sentAt, 1, 1).setValues([['']]);
       }
       SpreadsheetApp.flush();
-      const reason = accountLevel
-        ? `Google refused sending (${result.message.slice(0, 100)})`
-        : `${failStreak.length} sends failed in a row (last: ${result.message.slice(0, 100)})`;
-      pauseMailer_(reason, accountLevel);
       stopReason = 'paused';
       break;
     }
@@ -683,15 +691,7 @@ function cleanEmail_(raw) {
   return `${local}@${DOMAIN_TYPOS[domain] || domain}`;
 }
 
-// Common misspellings seen in real lists; each one would otherwise bounce and hurt sender reputation.
-const DOMAIN_TYPOS = {
-  'gamil.com': 'gmail.com', 'gmai.com': 'gmail.com', 'gmil.com': 'gmail.com', 'gmial.com': 'gmail.com',
-  'gmal.com': 'gmail.com', 'gmaill.com': 'gmail.com', 'gmail.om': 'gmail.com', 'gmail.co': 'gmail.com',
-  'gmail.con': 'gmail.com', 'gmail.cm': 'gmail.com', 'gmail.gmail.com': 'gmail.com', 'gmai.l.com': 'gmail.com',
-  'yahoo.con': 'yahoo.com', 'yaho.com': 'yahoo.com', 'yahoo.cm': 'yahoo.com', 'rediffmail.con': 'rediffmail.com',
-};
-
-// Kept for backwards compatibility with earlier tests / callers.
+/** Plain trim + lowercase, no repair. Used for comparing configured addresses (sender, test emails). */
 function normalizeEmail_(raw) {
   return cellStr_(raw).toLowerCase();
 }
