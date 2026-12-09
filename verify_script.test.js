@@ -285,6 +285,26 @@ test('A quota/limit error from Google pauses immediately until tomorrow', () => 
   assert.match(pause.until, /^\d{4}-\d{2}-\d{2}$/);
 });
 
+test('If recording SENT fails after an email went out, the mailer pauses so nobody is mailed twice', () => {
+  const { script, state } = createHarness({ bound: true, initialRows: [HDR, ['A', 'a@gitam.edu', '', ''], ['B', 'b@gitam.edu', '', '']] });
+  script.CONFIG.TEST_MODE = false;
+  const sheet = global.SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Sheet1');
+  const realGetRange = sheet.getRange;
+  sheet.getRange = (row, col, n, m) => {
+    const range = realGetRange(row, col, n, m);
+    if (row > 1 && col === 3) range.setValues = () => { throw new Error('Service Spreadsheets timed out'); };
+    return range;
+  };
+
+  assert.throws(() => script.sendAutomatedBatch(), /Sheet write failed \(row 2 -> SENT - the email to row 2 WAS sent.*Mailer paused/);
+  assert.equal(state.sentEmails.length, 1);
+  assert.match(JSON.parse(state.scriptProperties.MAILER_PAUSE).reason, /Sheet write failed/);
+
+  sheet.getRange = realGetRange;
+  assert.equal(script.sendAutomatedBatch().status, 'SKIPPED_PAUSED');
+  assert.equal(state.sentEmails.length, 1, 'row 2 must not be re-sent while paused');
+});
+
 test('A single bad address is marked ERROR without stopping the batch', () => {
   const { script, state } = createHarness({
     bound: true,

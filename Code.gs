@@ -319,11 +319,13 @@ function processLiveBatch_(sheet, data, startTime) {
         : `${failStreak.length} sends failed in a row (last: ${result.message.slice(0, 100)})`;
       pauseMailer_(reason, accountLevel); // pause first, so later runs stop even if the sheet write below fails
       // Nothing was sent to these rows, so put them back in the queue instead of losing them.
-      for (const r of failStreak) {
-        sheet.getRange(r, cols.status, 1, 1).setValues([['']]);
-        sheet.getRange(r, cols.sentAt, 1, 1).setValues([['']]);
-      }
-      SpreadsheetApp.flush();
+      guardSheetWrite_(`re-queue rows ${failStreak.join(', ')}`, () => {
+        for (const r of failStreak) {
+          sheet.getRange(r, cols.status, 1, 1).setValues([['']]);
+          sheet.getRange(r, cols.sentAt, 1, 1).setValues([['']]);
+        }
+        SpreadsheetApp.flush();
+      });
       stopReason = 'paused';
       break;
     }
@@ -376,11 +378,32 @@ function sendOne_(email, fields) {
 
 function writeStatus_(sheet, rowNumber, cols, status, withTime) {
   const time = withTime ? new Date() : '';
-  if (cols.sentAt === cols.status + 1) {
-    sheet.getRange(rowNumber, cols.status, 1, 2).setValues([[status, time]]);
-  } else {
-    sheet.getRange(rowNumber, cols.status, 1, 1).setValues([[status]]);
-    sheet.getRange(rowNumber, cols.sentAt, 1, 1).setValues([[time]]);
+  const hint = status === STATUS.SENT ? ` - the email to row ${rowNumber} WAS sent; type SENT in its Status cell` : '';
+  guardSheetWrite_(`row ${rowNumber} -> ${status}${hint}`, () => {
+    if (cols.sentAt === cols.status + 1) {
+      sheet.getRange(rowNumber, cols.status, 1, 2).setValues([[status, time]]);
+    } else {
+      sheet.getRange(rowNumber, cols.status, 1, 1).setValues([[status]]);
+      sheet.getRange(rowNumber, cols.sentAt, 1, 1).setValues([[time]]);
+    }
+  });
+}
+
+/**
+ * Runs a sheet write. If it fails, the mailer is paused before the error is re-thrown, so no later
+ * run can send while the sheet no longer reflects what was sent (which could mail someone twice).
+ */
+function guardSheetWrite_(what, write) {
+  try {
+    return write();
+  } catch (err) {
+    const msg = `Sheet write failed (${what}): ${err && err.message ? err.message : err}`;
+    try {
+      pauseMailer_(msg, false);
+    } catch (pauseErr) {
+      Logger.log(`Could not save the pause state: ${pauseErr}`);
+    }
+    throw new Error(`${msg}. Mailer paused; fix the sheet, then run resumeMailer().`);
   }
 }
 
@@ -588,7 +611,7 @@ function ensureStatusHeaders_(sheet, data) {
   for (const [col, title, key, setting] of wanted) {
     const current = data.header[col - 1];
     if (!current) {
-      sheet.getRange(headerRow, col, 1, 1).setValues([[title]]);
+      guardSheetWrite_(`header "${title}"`, () => sheet.getRange(headerRow, col, 1, 1).setValues([[title]]));
       data.header[col - 1] = title;
       wrote = true;
     } else if (normalizeKey_(current) !== key) {

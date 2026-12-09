@@ -212,6 +212,7 @@ Nothing can guarantee the Primary tab, but these practices make it far more like
 **Automatic pause.** The mailer pauses itself and Google emails the account owner a failure notice when:
 - Google refuses sending (quota or limit errors). It resumes automatically the next day.
 - `MAX_CONSECUTIVE_ERRORS` sends fail in a row. It stays paused until you run **GITAM Mailer → Resume after pause**.
+- The sheet can't be written to. If this happens right after an email was sent, the error message names the row. Type `SENT` in its Status cell before resuming, so that person isn't mailed again.
 
 The rows that failed are put back in the queue, not lost. Check **Check quota & list status** to see the pause reason.
 
