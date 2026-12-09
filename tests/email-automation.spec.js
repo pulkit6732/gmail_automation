@@ -7,13 +7,13 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     await expect(page.locator('h1')).toContainText('GITAM 24/7 Email Automation Simulator');
   });
 
-  test('Phase 1: TEST_MODE sends only to test emails, protects students, logs TEST_SENT, and blocks installTrigger', async ({ page }) => {
+  test('Phase 1: TEST_MODE sends only to test emails, personalised from real rows, never writes to the sheet, and blocks installTrigger', async ({ page }) => {
     await expect(page.locator('#stat-mode')).toHaveText('TEST_MODE (Phase 1)');
 
     // Try installing 24/7 trigger while TEST_MODE is true -> must be blocked
     await page.click('#btn-install-trigger');
     await expect(page.locator('#banner')).toHaveClass(/error/);
-    await expect(page.locator('#banner')).toContainText('Refusing to install 24/7 trigger while TEST_MODE is true');
+    await expect(page.locator('#banner')).toContainText('Refusing to install the 24/7 trigger while TEST_MODE is true');
     await expect(page.locator('#stat-triggers')).toHaveText('0');
 
     // Run Phase 1 batch
@@ -24,23 +24,22 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     // Quota decreased by 2 (1500 -> 1498)
     await expect(page.locator('#stat-quota')).toHaveText('1498');
 
-    // Outbound emails sent ONLY to TEST_EMAILS with {{Name}} replaced
+    // Outbound emails sent ONLY to TEST_EMAILS, personalised with the first real pending rows
     await expect(page.locator('#inbox-count')).toHaveText('2');
     const inboxRows = page.locator('#inbox-body tr');
     await expect(inboxRows.nth(0)).toContainText('tester1@gitam.edu');
-    await expect(inboxRows.nth(0)).toContainText('Important Update for Test Student');
-    await expect(inboxRows.nth(0)).toContainText('Dear Test Student,');
+    await expect(inboxRows.nth(0)).toContainText('Important Update for Aarav Sharma');
+    await expect(inboxRows.nth(0)).toContainText('Dear Aarav Sharma,');
     await expect(inboxRows.nth(1)).toContainText('tester2@gmail.com');
+    await expect(inboxRows.nth(1)).toContainText('Important Update for Priya Nair');
 
     // Student rows in Sheet (rows 2..5) remain completely untouched (Status empty)
     await expect(page.locator('#sheet-body tr[data-row-index="2"] td').nth(3)).toHaveText('');
     await expect(page.locator('#sheet-body tr[data-row-index="3"] td').nth(3)).toHaveText('');
     await expect(page.locator('#sheet-body tr[data-row-index="4"] td').nth(3)).toHaveText('');
 
-    // Appended test rows (rows 6 & 7) marked TEST_SENT with timestamp
-    await expect(page.locator('#sheet-body tr[data-row-index="6"] td').nth(3)).toHaveText('TEST_SENT');
-    await expect(page.locator('#sheet-body tr[data-row-index="6"] td').nth(4)).not.toHaveText('');
-    await expect(page.locator('#sheet-body tr[data-row-index="7"] td').nth(3)).toHaveText('TEST_SENT');
+    // No rows were appended to the recipient sheet
+    await expect(page.locator('#sheet-body tr[data-row-index="6"]')).toHaveCount(0);
 
     // Verify delay telemetry shows 1 sleep in [3000, 6000] ms
     const logsText = await page.locator('#logs-pre').textContent();
@@ -79,7 +78,8 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     // Run batch -> should process blankname + Student 1..9 (10 total) and leave Student 10 & 11 pending
     await page.click('#btn-run-batch');
     await expect(page.locator('#banner')).toContainText('"sentCount":10');
-    await expect(page.locator('#banner')).toContainText('"skippedCount":2');
+    await expect(page.locator('#banner')).toContainText('"skippedCount":1');
+    await expect(page.locator('#banner')).toContainText('"markedCount":1');
     await expect(page.locator('#stat-quota')).toHaveText('1490');
     await expect(page.locator('#inbox-count')).toHaveText('10');
 
@@ -93,8 +93,11 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     await expect(page.locator('#sheet-body tr[data-row-index="13"] td').nth(3)).toHaveText('SENT');
     await expect(page.locator('#sheet-body tr[data-row-index="14"] td').nth(3)).toHaveText('');
 
-    // Exactly 10 flushes and 9 randomized delays (3000..6000 ms)
-    await expect(page.locator('#stat-flushes')).toHaveText('10 / 9');
+    // Invalid email row is marked so it is visible in the sheet
+    await expect(page.locator('#sheet-body tr[data-row-index="3"] td').nth(3)).toHaveText('INVALID_EMAIL');
+
+    // One flush per sent email (+1 for the invalid mark) and 9 randomized delays (3000..6000 ms)
+    await expect(page.locator('#stat-flushes')).toHaveText('11 / 9');
     const logsText = await page.locator('#logs-pre').textContent();
     const match = logsText.match(/Sleep delays recorded \(ms\): \[([^\]]+)\]/);
     expect(match).not.toBeNull();
@@ -189,7 +192,7 @@ test.describe('GITAM Email Automation — Playwright E2E Verification', () => {
     // Second run on same day sends 0 because MAX_DAILY_SENDS=2 is reached
     await page.click('#btn-run-batch');
     await expect(page.locator('#banner')).toContainText('"sentCount":0');
-    await expect(page.locator('#logs-pre')).toContainText('Daily send cap reached (2/2)');
+    await expect(page.locator('#logs-pre')).toContainText('daily cap reached (2/2)');
 
     // Enable active time window excluding current IST hour -> SKIPPED_OUTSIDE_WINDOW
     const currentHour = Number(

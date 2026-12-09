@@ -1,10 +1,12 @@
 {
   "name": "gitam-email-automation",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "scripts": {
+    "build": "node apply-config.js",
     "test:unit": "node --test verify_script.test.js",
     "test:e2e": "playwright test",
+    "test": "node --test verify_script.test.js && playwright test",
     "simulator": "node simulator/server.js"
   },
   "devDependencies": {

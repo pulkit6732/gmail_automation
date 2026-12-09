@@ -1,12 +1,23 @@
-# Dependencies & Playwright artifacts
+# Dependencies & test artifacts
 node_modules/
 test-results/
 playwright-report/
 blob-report/
 
-# Local personal config & clasp credentials (never commit real emails/IDs)
+# Real settings, message and generated deploy copy (never commit real emails, Sheet IDs or content)
 config.json
+message.txt
+build/
 .clasp.json
+.clasprc.json
+
+# Recipient databases: personal data, never commit
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.ods
+data/
 
 # Archives & logs
 *.zip

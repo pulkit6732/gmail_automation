@@ -1,18 +1,26 @@
 {
-  "TEST_MODE": true,
   "ACCOUNT_MODE": "gmail.com",
   "SENDER_EMAIL": "your-email@gmail.com",
-  "SENDER_NAME": "GITAM Events Team",
+  "TEST_EMAILS": [
+    "your-test-email-1@gitam.edu",
+    "your-personal-email@gmail.com"
+  ],
+  "TEST_MODE": true,
+  "SENDER_NAME": "GITAM IIC Team",
   "REPLY_TO": "",
   "SHEET_URL_OR_ID": "PASTE_YOUR_GOOGLE_SHEET_URL_OR_ID_HERE",
   "SHEET_TAB_NAME": "Sheet1",
-  "TEST_EMAILS": [
-    "your-email@gmail.com",
-    "your-secondary-email@gitam.edu"
-  ],
-  "TEST_FALLBACK_NAME": "Test Student",
-  "SUBJECT_TEMPLATE": "Important Update for {{Name}}",
-  "BODY_TEMPLATE": "Dear {{Name}},\n\nReplace this section with your exact message for {{Name}}.\nKeep the message clean plain text without URL shorteners for best inbox placement.\n\nBest regards,\nGITAM Events Team",
+  "HEADER_ROW": 1,
+  "NAME_COLUMN": "D",
+  "EMAIL_COLUMN": "E",
+  "STATUS_COLUMN": "G",
+  "SENT_AT_COLUMN": "H",
+  "NAME_FALLBACK": "Sir/Madam",
+  "FIX_NAME_CASE": true,
+  "REPAIR_EMAILS": true,
+  "SUBJECT_TEMPLATE": "Invitation for {{Name}}",
+  "BODY_TEMPLATE_FILE": "message.txt",
+  "BODY_TEMPLATE": "Dear {{Name}},\n\n(Used only when BODY_TEMPLATE_FILE is removed.)",
   "BATCH_SIZE": 5,
   "MIN_QUOTA_BUFFER": 15,
   "MAX_DAILY_SENDS": 75,
@@ -23,7 +31,7 @@
   "MAX_EXECUTION_MS": 270000,
   "TRIGGER_INTERVAL_MINUTES": 30,
   "ACTIVE_WINDOW_ENABLED": true,
-  "ACTIVE_WINDOW_START_HOUR": 8,
-  "ACTIVE_WINDOW_END_HOUR": 21,
+  "ACTIVE_WINDOW_START_HOUR": 9,
+  "ACTIVE_WINDOW_END_HOUR": 19,
   "TIMEZONE": "Asia/Kolkata"
 }

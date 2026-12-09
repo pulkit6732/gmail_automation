@@ -27,6 +27,12 @@ function createDefaultState() {
     triggers: [],
     scriptProperties: {},
     configOverrides: {
+      // The simulator uses a simple 4-column sheet (A Name, B Email, C Status, D Sent At).
+      NAME_COLUMN: 'A',
+      EMAIL_COLUMN: 'B',
+      STATUS_COLUMN: 'C',
+      SENT_AT_COLUMN: 'D',
+      NAME_FALLBACK: 'Student',
       TEST_MODE: true,
       SENDER_EMAIL: 'events@gitam.edu',
       SENDER_NAME: 'GITAM Events Team',

@@ -1,396 +1,406 @@
 /**
- * GITAM Universal 24/7 Rate-Limited Email Automation (Google Apps Script)
+ * GITAM 24/7 Rate-Limited, Personalised Mailer (Google Apps Script)
  *
- * Phase 1: Leave TEST_MODE = true, fill in CONFIG (or use config.json + apply-config.js),
- *          and run sendAutomatedBatch().
- * Phase 2: Only after confirming test emails landed in Primary inbox with {{Name}} replaced,
- *          set TEST_MODE = false and run installTrigger() once.
+ * Reads recipients from a Google Sheet, sends one personalised plain-text email per
+ * unique address, and records the result in a Status / Sent At column of the same row.
+ *
+ * Phase 1: keep TEST_MODE = true and run sendAutomatedBatch(). Mail goes ONLY to
+ *          TEST_EMAILS, personalised with real rows from the sheet; the sheet is not changed.
+ * Phase 2: after the test mail lands in Primary, set TEST_MODE = false and run installTrigger().
  */
 
 const CONFIG = {
   // === PHASE CONTROL ===
-  // Keep true during Phase 1 testing. Set to false ONLY after verifying test emails in Primary inbox.
   TEST_MODE: true,
 
-  // === ACCOUNT & SENDER SETTINGS ===
-  // Account mode: 'gitam.edu' (Google Workspace, ~1500/day) or 'gmail.com' (Personal Gmail, 100/day).
-  ACCOUNT_MODE: 'gitam.edu',
-  // Your @gitam.edu or @gmail.com email running this script (used as a safety check).
-  SENDER_EMAIL: 'your-email@gitam.edu',
-  // Display name shown to recipients in their inbox.
-  SENDER_NAME: 'GITAM Events Team',
-  // Optional reply-to email (leave empty '' to use SENDER_EMAIL default).
-  REPLY_TO: '',
+  // === ACCOUNT & SENDER ===
+  ACCOUNT_MODE: 'gitam.edu',             // 'gitam.edu' (Workspace, ~1500/day) or 'gmail.com' (100/day)
+  SENDER_EMAIL: 'your-email@gitam.edu',  // account that runs the script (safety check)
+  SENDER_NAME: 'GITAM IIC Team',         // display name recipients see
+  REPLY_TO: '',                          // optional reply-to address
 
-  // === GOOGLE SHEET SETTINGS ===
-  // Paste the full Google Sheet URL or just the Spreadsheet ID.
-  // If bound directly to the Sheet (Extensions -> Apps Script), leaving this as placeholder or '' falls back to the active sheet.
-  SHEET_URL_OR_ID: 'PASTE_YOUR_GOOGLE_SHEET_URL_OR_ID_HERE',
-  // Exact name of the tab containing columns A: Name, B: Email, C: Status, D: Sent At.
+  // === GOOGLE SHEET (the recipient database) ===
+  SHEET_URL_OR_ID: 'PASTE_YOUR_GOOGLE_SHEET_URL_OR_ID_HERE', // '' / placeholder = sheet this script is bound to
   SHEET_TAB_NAME: 'Sheet1',
+  HEADER_ROW: 1,
+  // Column letters. Defaults match the IIC database:
+  // A STATE | B INSTITUTE NAME | C EXPERT AREA | D NAME | E EMAIL | F CONTACT | G Status | H Sent At
+  NAME_COLUMN: 'D',
+  EMAIL_COLUMN: 'E',
+  STATUS_COLUMN: 'G',    // must be an empty column (or headed "Status"); written by the script
+  SENT_AT_COLUMN: 'H',   // must be an empty column (or headed "Sent At"); written by the script
 
-  // === PHASE 1 TEST EMAILS (USED ONLY WHEN TEST_MODE = true) ===
+  // === PERSONALISATION ===
+  NAME_FALLBACK: 'Sir/Madam', // used when a name cell is blank or unusable
+  FIX_NAME_CASE: true,        // "DR. RAVI KUMAR" -> "Dr. Ravi Kumar" (mixed-case names are left alone)
+  REPAIR_EMAILS: true,        // "x@gmail. com" -> "x@gmail.com"; first valid address of multi-address cells
+
+  // === PHASE 1 TEST RECIPIENTS (only used when TEST_MODE = true) ===
   TEST_EMAILS: [
     'your-test-email-1@gitam.edu',
     'your-personal-email@gmail.com',
   ],
-  // Fallback display name used when a test email is not listed as a pending row in the sheet.
-  TEST_FALLBACK_NAME: 'Test Student',
 
-  // === EMAIL CONTENT TEMPLATES ===
-  // Use {{Name}} anywhere in Subject or Body; blank names automatically fall back to "Student".
-  SUBJECT_TEMPLATE: 'Important Update for {{Name}}',
+  // === EMAIL CONTENT ===
+  // {{Name}} = cleaned name. Any header of the sheet also works: {{Institute Name}}, {{State}}, {{Expert Area}}.
+  SUBJECT_TEMPLATE: 'Invitation for {{Name}}',
   BODY_TEMPLATE: [
     'Dear {{Name}},',
     '',
-    'Replace this section with your exact message for {{Name}}.',
-    'Keep the message clean plain text without URL shorteners for best inbox placement.',
+    'Replace this section with your exact message.',
     '',
     'Best regards,',
-    'GITAM Events Team',
+    'GITAM IIC Team',
+    '',
+    'If you would prefer not to receive these emails, reply "unsubscribe" and we will remove you.',
   ].join('\n'),
 
-  // === RATE LIMITING, TIME LIMITER & ANTI-BLOCK SETTINGS ===
-  BATCH_SIZE: 10,                   // Max emails sent per trigger run
-  MIN_QUOTA_BUFFER: 100,            // Auto-stop if MailApp.getRemainingDailyQuota() < this value
-  MAX_DAILY_SENDS: 0,               // Optional hard daily cap (0 = disabled; e.g. 300 for safe Workspace warmup)
-  MIN_DELAY_MS: 3000,               // Minimum random delay between emails (ms)
-  MAX_DELAY_MS: 6000,               // Maximum random delay between emails (ms)
-  MAX_CONSECUTIVE_ERRORS: 3,        // Circuit breaker: stops run if N sends fail consecutively
-  LOCK_TIMEOUT_MS: 10000,           // ScriptLock wait timeout (ms)
-  MAX_EXECUTION_MS: 270000,         // 4.5 min soft cap (safely under Apps Script's 6-minute hard limit)
-  TRIGGER_INTERVAL_MINUTES: 15,     // Allowed Apps Script values: 1, 5, 10, 15, 30
+  // === RATE LIMITING ===
+  BATCH_SIZE: 10,                // max emails per trigger run
+  MIN_QUOTA_BUFFER: 100,         // stop when MailApp.getRemainingDailyQuota() < this
+  MAX_DAILY_SENDS: 0,            // hard daily cap (0 = off); use it to warm up gradually
+  MIN_DELAY_MS: 3000,            // random delay between emails
+  MAX_DELAY_MS: 6000,
+  MAX_CONSECUTIVE_ERRORS: 3,     // this many failures in a row pauses the mailer until resumeMailer()
+  LOCK_TIMEOUT_MS: 10000,
+  MAX_EXECUTION_MS: 270000,      // stop at 4.5 min, under Apps Script's 6-minute limit
+  TRIGGER_INTERVAL_MINUTES: 15,  // 1, 5, 10, 15 or 30
 
-  // === OPTIONAL ACTIVE TIME WINDOW (ANTI-SPAM SCHEDULE LIMITER) ===
-  ACTIVE_WINDOW_ENABLED: false,     // false = true 24/7; true = only send between START and END hours
-  ACTIVE_WINDOW_START_HOUR: 8,      // 0-23 inclusive (e.g., 8 = 08:00)
-  ACTIVE_WINDOW_END_HOUR: 21,       // 1-24 exclusive (e.g., 21 = stops at 21:00)
-  TIMEZONE: 'Asia/Kolkata',         // IANA timezone used for daily cap & active window checks
+  // === OPTIONAL SENDING WINDOW ===
+  ACTIVE_WINDOW_ENABLED: false,  // false = 24/7
+  ACTIVE_WINDOW_START_HOUR: 9,
+  ACTIVE_WINDOW_END_HOUR: 19,
+  TIMEZONE: 'Asia/Kolkata',
 };
 
-const COLUMNS = {
-  NAME: 1,    // Column A
-  EMAIL: 2,   // Column B
-  STATUS: 3,  // Column C
-  SENT_AT: 4, // Column D
+const STATUS = {
+  SENT: 'SENT',
+  INVALID: 'INVALID_EMAIL',
+  DUPLICATE: 'DUPLICATE',
+  ERROR_PREFIX: 'ERROR: ',
 };
 
 const ALLOWED_TRIGGER_MINUTES = [1, 5, 10, 15, 30];
+const PAUSE_KEY = 'MAILER_PAUSE';
 
-/**
- * Adds a custom "GITAM Mailer" menu inside the bound Google Sheet UI.
- */
+// ---------------------------------------------------------------------------
+// Menu & manual helpers
+// ---------------------------------------------------------------------------
+
 function onOpen() {
   if (typeof SpreadsheetApp === 'undefined' || typeof SpreadsheetApp.getUi !== 'function') {
     return;
   }
   SpreadsheetApp.getUi()
     .createMenu('GITAM Mailer')
-    .addItem('Run Batch Now (sendAutomatedBatch)', 'sendAutomatedBatch')
-    .addItem('Check Quota & Daily Counter', 'checkQuotaStatus')
-    .addItem('Setup Sheet Headers (A:D)', 'setupTargetSheetHeaders')
+    .addItem('Preview next 5 emails (no sending)', 'previewNextEmails')
+    .addItem('Run batch now', 'sendAutomatedBatch')
+    .addItem('Check quota & list status', 'checkQuotaStatus')
     .addSeparator()
-    .addItem('Install 24/7 Trigger (Phase 2)', 'installTrigger')
-    .addItem('Stop All Triggers', 'uninstallTriggers')
+    .addItem('Install 24/7 trigger (Phase 2)', 'installTrigger')
+    .addItem('Stop all triggers', 'uninstallTriggers')
+    .addItem('Resume after pause', 'resumeMailer')
     .addToUi();
 }
 
-/**
- * Ensures Column A-D headers exist on the configured target sheet.
- */
-function setupTargetSheetHeaders() {
-  const sheet = getTargetSheet();
-  ensureHeaders(sheet);
-  Logger.log(`Verified headers on "${CONFIG.SHEET_TAB_NAME}".`);
-}
-
-/**
- * Logs current MailApp daily quota and script-tracked daily send count.
- */
+/** Logs quota, today's count, pause state and how many rows are pending/sent/invalid. */
 function checkQuotaStatus() {
   const remaining = MailApp.getRemainingDailyQuota();
   const sentToday = getDailySentCount_();
-  const capLabel = CONFIG.MAX_DAILY_SENDS > 0 ? String(CONFIG.MAX_DAILY_SENDS) : 'Unlimited (buffer only)';
-  const message =
-    `Mode: ${CONFIG.TEST_MODE ? 'TEST_MODE' : 'LIVE_MODE'} | ` +
-    `Remaining MailApp Quota: ${remaining} (Buffer: ${CONFIG.MIN_QUOTA_BUFFER}) | ` +
-    `Sent Today: ${sentToday} / ${capLabel}`;
-  Logger.log(message);
-  return { remaining, sentToday, testMode: CONFIG.TEST_MODE };
+  const pause = getPause_();
+  const data = loadSheetData_(getTargetSheet());
+  const counts = { pending: 0, sent: 0, invalid: 0, duplicate: 0, error: 0, other: 0 };
+  for (const row of data.rows) {
+    const st = cellStr_(row[data.cols.status - 1]);
+    if (!st) counts.pending++;
+    else if (st === STATUS.SENT) counts.sent++;
+    else if (st === STATUS.INVALID) counts.invalid++;
+    else if (st === STATUS.DUPLICATE) counts.duplicate++;
+    else if (st.indexOf('ERROR') === 0) counts.error++;
+    else counts.other++;
+  }
+  const cap = CONFIG.MAX_DAILY_SENDS > 0 ? String(CONFIG.MAX_DAILY_SENDS) : 'off';
+  Logger.log(
+    `Mode: ${CONFIG.TEST_MODE ? 'TEST_MODE' : 'LIVE'} | Quota left: ${remaining} (buffer ${CONFIG.MIN_QUOTA_BUFFER}) | ` +
+    `Sent today: ${sentToday} (cap ${cap}) | Paused: ${pause ? pause.reason : 'no'}`
+  );
+  Logger.log(
+    `Rows -> pending ${counts.pending}, sent ${counts.sent}, invalid ${counts.invalid}, ` +
+    `duplicate ${counts.duplicate}, error ${counts.error}, other status ${counts.other}`
+  );
+  return { remaining, sentToday, paused: Boolean(pause), counts };
 }
 
-/**
- * Main entry point executed manually (Phase 1) or every N minutes by trigger (Phase 2).
- */
+/** Logs exactly what the next 5 recipients would receive. Sends nothing, writes nothing. */
+function previewNextEmails() {
+  const data = loadSheetData_(getTargetSheet());
+  validateTemplates_(data.header);
+  const pending = findPendingRows_(data, 5);
+  if (pending.length === 0) {
+    Logger.log('No pending rows.');
+  }
+  for (const p of pending) {
+    const subject = renderTemplate_(CONFIG.SUBJECT_TEMPLATE, p.fields);
+    const body = renderTemplate_(CONFIG.BODY_TEMPLATE, p.fields);
+    Logger.log(`Row ${p.rowNumber} -> ${p.email}\nSubject: ${subject}\n${body}\n----------`);
+  }
+  return pending;
+}
+
+/** Clears a pause set by the circuit breaker or a quota error. */
+function resumeMailer() {
+  PropertiesService.getScriptProperties().setProperty(PAUSE_KEY, '');
+  Logger.log('Mailer resumed. The next trigger run will continue sending.');
+}
+
+// ---------------------------------------------------------------------------
+// Main entry point
+// ---------------------------------------------------------------------------
+
 function sendAutomatedBatch() {
   const startTime = Date.now();
   const lock = LockService.getScriptLock();
-  const acquired = lock.tryLock(CONFIG.LOCK_TIMEOUT_MS);
-
-  if (!acquired) {
-    Logger.log('Skipped run: another batch execution is already holding the script lock.');
+  if (!lock.tryLock(CONFIG.LOCK_TIMEOUT_MS)) {
+    Logger.log('Skipped: another run holds the lock.');
     return { status: 'SKIPPED_LOCKED', sentCount: 0 };
   }
 
   try {
     validateConfiguration();
 
-    if (!CONFIG.TEST_MODE && !isWithinActiveWindow_()) {
-      const hour = getCurrentHourInTimezone_();
-      Logger.log(
-        `Outside active send window (${CONFIG.ACTIVE_WINDOW_START_HOUR}:00-${CONFIG.ACTIVE_WINDOW_END_HOUR}:00 ${CONFIG.TIMEZONE}, current hour: ${hour}). Skipping run.`
-      );
-      return { status: 'SKIPPED_OUTSIDE_WINDOW', sentCount: 0 };
+    if (!CONFIG.TEST_MODE) {
+      const pause = getPause_();
+      if (pause) {
+        Logger.log(`Paused since ${pause.at}: ${pause.reason}. Run resumeMailer() to continue.`);
+        return { status: 'SKIPPED_PAUSED', sentCount: 0 };
+      }
+      if (!isWithinActiveWindow_()) {
+        Logger.log(
+          `Outside sending window ${CONFIG.ACTIVE_WINDOW_START_HOUR}:00-${CONFIG.ACTIVE_WINDOW_END_HOUR}:00 ` +
+          `${CONFIG.TIMEZONE} (now ${getCurrentHourInTimezone_()}:xx). Skipping.`
+        );
+        return { status: 'SKIPPED_OUTSIDE_WINDOW', sentCount: 0 };
+      }
     }
 
     const sheet = getTargetSheet();
-    ensureHeaders(sheet);
-
-    const lastRow = sheet.getLastRow();
-    const rows = lastRow > 1
-      ? sheet.getRange(2, 1, lastRow - 1, 4).getValues()
-      : [];
+    const data = loadSheetData_(sheet);
+    validateTemplates_(data.header);
 
     if (CONFIG.TEST_MODE) {
-      return processTestBatch_(sheet, rows, startTime);
+      return processTestBatch_(data);
     }
-    return processLiveBatch_(sheet, rows, startTime);
+    ensureStatusHeaders_(sheet, data);
+    return processLiveBatch_(sheet, data, startTime);
   } finally {
     lock.releaseLock();
   }
 }
 
 /**
- * Phase 1 handler: sends ONLY to CONFIG.TEST_EMAILS, never to student rows,
- * and logs "TEST_SENT" + timestamp in Columns C and D with immediate flush().
+ * Phase 1: sends only to TEST_EMAILS. Each test mail is personalised with a real pending
+ * row (so you can check names), but the sheet itself is never written to.
  */
-function processTestBatch_(sheet, rows, startTime) {
-  const testEmailSet = new Set(
-    CONFIG.TEST_EMAILS
-      .map((email) => normalizeEmail_(email))
-      .filter((email) => isValidEmail_(email))
-  );
-
-  if (testEmailSet.size === 0) {
-    throw new Error('TEST_MODE is true, but CONFIG.TEST_EMAILS has no valid email addresses.');
+function processTestBatch_(data) {
+  const testEmails = [];
+  for (const raw of CONFIG.TEST_EMAILS || []) {
+    const e = cleanEmail_(raw);
+    if (isValidEmail_(e) && testEmails.indexOf(e) === -1) testEmails.push(e);
+  }
+  if (testEmails.length === 0) {
+    throw new Error('TEST_MODE is true, but CONFIG.TEST_EMAILS has no valid address.');
   }
 
+  const previews = findPendingRows_(data, testEmails.length);
   let sentCount = 0;
   let errorCount = 0;
-  let consecutiveErrors = 0;
-  let attempts = 0;
-  const processedTestEmails = new Set();
 
-  // First, check if any pending rows in the sheet already match CONFIG.TEST_EMAILS.
-  for (let i = 0; i < rows.length; i++) {
-    if (sentCount >= CONFIG.BATCH_SIZE || isNearExecutionLimit_(startTime)) {
-      break;
-    }
+  for (let i = 0; i < testEmails.length; i++) {
+    if (!canSendAnotherEmail_()) break;
+    if (i > 0) sleepRandomDelay_();
 
-    const rowNumber = i + 2;
-    const rawName = rows[i][COLUMNS.NAME - 1];
-    const email = normalizeEmail_(rows[i][COLUMNS.EMAIL - 1]);
-    const status = String(rows[i][COLUMNS.STATUS - 1] || '').trim();
-
-    if (status !== '' || !testEmailSet.has(email)) {
-      continue;
-    }
-
-    if (!canSendAnotherEmail_()) {
-      break;
-    }
-
-    if (attempts > 0) {
-      sleepRandomDelay_();
-    }
-    attempts++;
-
-    const ok = sendAndLogRow_(sheet, rowNumber, rawName, email, 'TEST_SENT');
-    if (ok) {
+    const preview = previews[i] || null;
+    const fields = preview ? preview.fields : buildFields_(data.header, [], data.cols);
+    const result = sendOne_(testEmails[i], fields);
+    const source = preview ? `row ${preview.rowNumber}` : 'fallback name';
+    if (result.ok) {
       sentCount++;
-      consecutiveErrors = 0;
-      processedTestEmails.add(email);
+      Logger.log(`TEST -> ${testEmails[i]} | personalised from ${source} as "${fields.name}" | Subject: ${result.subject}`);
     } else {
       errorCount++;
-      consecutiveErrors++;
-      if (isCircuitBreakerTripped_(consecutiveErrors)) {
-        break;
-      }
-    }
-  }
-
-  // For any configured test email not already sent via a pending test row, send and append a test log row.
-  for (const testEmail of testEmailSet) {
-    if (
-      sentCount >= CONFIG.BATCH_SIZE ||
-      isNearExecutionLimit_(startTime) ||
-      isCircuitBreakerTripped_(consecutiveErrors)
-    ) {
-      break;
-    }
-    if (processedTestEmails.has(testEmail)) {
-      continue;
-    }
-    if (!canSendAnotherEmail_()) {
-      break;
-    }
-
-    if (attempts > 0) {
-      sleepRandomDelay_();
-    }
-    attempts++;
-
-    const targetRow = sheet.getLastRow() + 1;
-    sheet.getRange(targetRow, COLUMNS.NAME, 1, 2).setValues([[CONFIG.TEST_FALLBACK_NAME, testEmail]]);
-    SpreadsheetApp.flush();
-
-    const ok = sendAndLogRow_(sheet, targetRow, CONFIG.TEST_FALLBACK_NAME, testEmail, 'TEST_SENT');
-    if (ok) {
-      sentCount++;
-      consecutiveErrors = 0;
-      processedTestEmails.add(testEmail);
-    } else {
-      errorCount++;
-      consecutiveErrors++;
-      if (isCircuitBreakerTripped_(consecutiveErrors)) {
-        break;
-      }
+      Logger.log(`TEST ERROR -> ${testEmails[i]}: ${result.message}`);
     }
   }
 
   const remainingQuota = MailApp.getRemainingDailyQuota();
-  Logger.log(
-    `[TEST_MODE] Run complete. Sent: ${sentCount}, Errors: ${errorCount}, Remaining daily quota: ${remainingQuota}`
-  );
+  Logger.log(`[TEST_MODE] Sent: ${sentCount}, Errors: ${errorCount}, Remaining daily quota: ${remainingQuota}. Sheet not modified.`);
   return { status: 'TEST_COMPLETE', sentCount, errorCount, remainingQuota };
 }
 
-/**
- * Phase 2 handler: sends up to BATCH_SIZE pending rows from the sheet,
- * logging "SENT" and timestamp immediately after every email.
- */
-function processLiveBatch_(sheet, rows, startTime) {
+/** Phase 2: sends up to BATCH_SIZE pending rows, one email per unique address. */
+function processLiveBatch_(sheet, data, startTime) {
+  const cols = data.cols;
+  const rows = data.rows;
+
+  // Every address that already has a status on any row (SENT, UNSUBSCRIBED, BOUNCED...) is never mailed again.
+  const handled = new Set();
+  for (const row of rows) {
+    if (cellStr_(row[cols.status - 1])) {
+      const e = cleanEmail_(row[cols.email - 1]);
+      if (e) handled.add(e);
+    }
+  }
+
   let sentCount = 0;
   let skippedCount = 0;
+  let markedCount = 0;
   let errorCount = 0;
-  let consecutiveErrors = 0;
   let attempts = 0;
+  let failStreak = [];
+  let stopReason = '';
+  let i = 0;
 
-  for (let i = 0; i < rows.length; i++) {
-    if (sentCount >= CONFIG.BATCH_SIZE) {
-      Logger.log(`Batch limit (${CONFIG.BATCH_SIZE}) reached. Stopping until next run.`);
-      break;
+  for (; i < rows.length; i++) {
+    if (sentCount >= CONFIG.BATCH_SIZE) { stopReason = 'batch'; break; }
+    if (isNearExecutionLimit_(startTime)) { stopReason = 'time'; break; }
+
+    const rowNumber = data.firstDataRow + i;
+    const row = rows[i];
+    if (cellStr_(row[cols.status - 1])) { skippedCount++; continue; }
+
+    const email = cleanEmail_(row[cols.email - 1]);
+    if (!isValidEmail_(email)) {
+      writeStatus_(sheet, rowNumber, cols, STATUS.INVALID, false);
+      markedCount++;
+      continue;
     }
-    if (isNearExecutionLimit_(startTime)) {
-      Logger.log('Approaching Apps Script 6-minute limit. Stopping safely until next run.');
-      break;
-    }
-
-    const rowNumber = i + 2;
-    const rawName = rows[i][COLUMNS.NAME - 1];
-    const email = normalizeEmail_(rows[i][COLUMNS.EMAIL - 1]);
-    const status = String(rows[i][COLUMNS.STATUS - 1] || '').trim();
-
-    if (status !== '' || !isValidEmail_(email)) {
-      skippedCount++;
+    if (handled.has(email)) {
+      writeStatus_(sheet, rowNumber, cols, STATUS.DUPLICATE, false);
+      markedCount++;
       continue;
     }
 
-    if (!canSendAnotherEmail_()) {
-      break;
-    }
-
-    if (attempts > 0) {
-      sleepRandomDelay_();
-    }
+    if (!canSendAnotherEmail_()) { stopReason = 'quota'; break; }
+    if (attempts > 0) sleepRandomDelay_();
     attempts++;
 
-    const ok = sendAndLogRow_(sheet, rowNumber, rawName, email, 'SENT');
-    if (ok) {
+    const fields = buildFields_(data.header, row, cols);
+    const result = sendOne_(email, fields);
+
+    if (result.ok) {
+      writeStatus_(sheet, rowNumber, cols, STATUS.SENT, true);
+      SpreadsheetApp.flush(); // crash-safe: recorded before the next send
+      handled.add(email);
       sentCount++;
-      consecutiveErrors = 0;
-    } else {
-      errorCount++;
-      consecutiveErrors++;
-      if (isCircuitBreakerTripped_(consecutiveErrors)) {
-        break;
+      failStreak = [];
+      Logger.log(`Row ${rowNumber}: SENT -> ${email} (Name: "${fields.name}")`);
+      continue;
+    }
+
+    errorCount++;
+    failStreak.push(rowNumber);
+    writeStatus_(sheet, rowNumber, cols, STATUS.ERROR_PREFIX + result.message.slice(0, 120), true);
+    SpreadsheetApp.flush();
+    Logger.log(`Row ${rowNumber}: ERROR -> ${email}: ${result.message}`);
+
+    const accountLevel = isAccountLevelError_(result.message);
+    const limit = Number(CONFIG.MAX_CONSECUTIVE_ERRORS || 0);
+    if (accountLevel || (limit > 0 && failStreak.length >= limit)) {
+      // Nothing was sent to these rows, so put them back in the queue instead of losing them.
+      for (const r of failStreak) {
+        sheet.getRange(r, cols.status, 1, 1).setValues([['']]);
+        sheet.getRange(r, cols.sentAt, 1, 1).setValues([['']]);
       }
+      SpreadsheetApp.flush();
+      const reason = accountLevel
+        ? `Google refused sending (${result.message.slice(0, 100)})`
+        : `${failStreak.length} sends failed in a row (last: ${result.message.slice(0, 100)})`;
+      pauseMailer_(reason, accountLevel);
+      stopReason = 'paused';
+      break;
     }
   }
+
+  if (markedCount > 0) SpreadsheetApp.flush();
 
   const remainingQuota = MailApp.getRemainingDailyQuota();
   Logger.log(
-    `[LIVE_MODE] Run complete. Sent: ${sentCount}, Skipped: ${skippedCount}, Errors: ${errorCount}, Remaining daily quota: ${remainingQuota}`
+    `[LIVE] Sent: ${sentCount}, Already done: ${skippedCount}, Marked invalid/duplicate: ${markedCount}, ` +
+    `Errors: ${errorCount}, Remaining daily quota: ${remainingQuota}`
   );
-  return { status: 'LIVE_COMPLETE', sentCount, skippedCount, errorCount, remainingQuota };
+
+  if (stopReason === 'paused') {
+    // Throwing makes Google email the script owner a failure notice.
+    throw new Error(`Mailer paused: ${getPause_().reason}. Fix the cause, then run resumeMailer().`);
+  }
+
+  let finished = false;
+  if (!stopReason && i >= rows.length) {
+    finished = true;
+    const removed = clearBatchTriggers_();
+    Logger.log(`All rows processed. Removed ${removed} trigger(s); the mailer is now idle.`);
+  }
+
+  return {
+    status: finished ? 'LIST_COMPLETE' : 'LIVE_COMPLETE',
+    sentCount, skippedCount, markedCount, errorCount, remainingQuota,
+  };
 }
 
-/**
- * Sends a single personalized email and immediately writes Status + Sent At + flush().
- */
-function sendAndLogRow_(sheet, rowNumber, rawName, email, statusLabel) {
-  const recipientName = resolveRecipientName_(rawName);
-  const subject = renderTemplate_(CONFIG.SUBJECT_TEMPLATE, recipientName);
-  const body = renderTemplate_(CONFIG.BODY_TEMPLATE, recipientName);
-
-  const mailOptions = {
-    to: email,
-    subject: subject,
-    body: body,
-    name: CONFIG.SENDER_NAME,
-  };
-
-  if (CONFIG.REPLY_TO && String(CONFIG.REPLY_TO).trim() !== '') {
-    mailOptions.replyTo = String(CONFIG.REPLY_TO).trim();
-  }
+function sendOne_(email, fields) {
+  const subject = renderTemplate_(CONFIG.SUBJECT_TEMPLATE, fields);
+  const body = renderTemplate_(CONFIG.BODY_TEMPLATE, fields);
+  const mail = { to: email, subject: subject, body: body, name: CONFIG.SENDER_NAME };
+  if (String(CONFIG.REPLY_TO || '').trim()) mail.replyTo = String(CONFIG.REPLY_TO).trim();
 
   try {
-    MailApp.sendEmail(mailOptions);
-    incrementDailySentCount_();
-    sheet
-      .getRange(rowNumber, COLUMNS.STATUS, 1, 2)
-      .setValues([[statusLabel, new Date()]]);
-    SpreadsheetApp.flush();
-    Logger.log(`Row ${rowNumber}: ${statusLabel} -> ${email} (Name: "${recipientName}")`);
-    return true;
+    MailApp.sendEmail(mail);
   } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    sheet
-      .getRange(rowNumber, COLUMNS.STATUS, 1, 2)
-      .setValues([[`ERROR: ${message.slice(0, 120)}`, new Date()]]);
-    SpreadsheetApp.flush();
-    Logger.log(`Row ${rowNumber}: ERROR sending to ${email} -> ${message}`);
-    return false;
+    return { ok: false, subject, message: err && err.message ? err.message : String(err) };
+  }
+  try {
+    incrementDailySentCount_();
+  } catch (err) {
+    Logger.log(`Warning: could not update daily counter: ${err}`);
+  }
+  return { ok: true, subject };
+}
+
+function writeStatus_(sheet, rowNumber, cols, status, withTime) {
+  const time = withTime ? new Date() : '';
+  if (cols.sentAt === cols.status + 1) {
+    sheet.getRange(rowNumber, cols.status, 1, 2).setValues([[status, time]]);
+  } else {
+    sheet.getRange(rowNumber, cols.status, 1, 1).setValues([[status]]);
+    sheet.getRange(rowNumber, cols.sentAt, 1, 1).setValues([[time]]);
   }
 }
 
-/**
- * Installs a 24/7 time-driven trigger for sendAutomatedBatch,
- * clearing any duplicate triggers first. Blocked while TEST_MODE is true.
- */
+function isAccountLevelError_(message) {
+  return /too many times|quota|limit exceeded|rate limit|try again later|suspend|disabled|not allowed|access denied/i
+    .test(String(message || ''));
+}
+
+// ---------------------------------------------------------------------------
+// Triggers
+// ---------------------------------------------------------------------------
+
 function installTrigger() {
   if (CONFIG.TEST_MODE) {
     throw new Error(
-      'Refusing to install 24/7 trigger while TEST_MODE is true. ' +
-      'Confirm Phase 1 test emails first, then set CONFIG.TEST_MODE = false.'
+      'Refusing to install the 24/7 trigger while TEST_MODE is true. ' +
+      'Confirm the Phase 1 test emails first, then set CONFIG.TEST_MODE = false.'
     );
   }
-
   validateConfiguration();
   const removed = clearBatchTriggers_();
   ScriptApp.newTrigger('sendAutomatedBatch')
     .timeBased()
     .everyMinutes(CONFIG.TRIGGER_INTERVAL_MINUTES)
     .create();
-
-  Logger.log(
-    `Removed ${removed} existing trigger(s). Installed ${CONFIG.TRIGGER_INTERVAL_MINUTES}-minute trigger for sendAutomatedBatch.`
-  );
+  Logger.log(`Removed ${removed} old trigger(s). Installed ${CONFIG.TRIGGER_INTERVAL_MINUTES}-minute trigger.`);
 }
 
-/**
- * Utility to stop the 24/7 automation by deleting all sendAutomatedBatch triggers.
- */
 function uninstallTriggers() {
   const removed = clearBatchTriggers_();
   Logger.log(`Removed ${removed} trigger(s) for sendAutomatedBatch.`);
@@ -398,9 +408,8 @@ function uninstallTriggers() {
 }
 
 function clearBatchTriggers_() {
-  const triggers = ScriptApp.getProjectTriggers();
   let removed = 0;
-  for (const trigger of triggers) {
+  for (const trigger of ScriptApp.getProjectTriggers()) {
     if (trigger.getHandlerFunction() === 'sendAutomatedBatch') {
       ScriptApp.deleteTrigger(trigger);
       removed++;
@@ -409,53 +418,58 @@ function clearBatchTriggers_() {
   return removed;
 }
 
-/**
- * Checks both MailApp remaining daily quota and optional MAX_DAILY_SENDS cap.
- */
+// ---------------------------------------------------------------------------
+// Limits, pause state, time
+// ---------------------------------------------------------------------------
+
 function canSendAnotherEmail_() {
-  if (!hasSufficientQuota_()) {
+  const remaining = MailApp.getRemainingDailyQuota();
+  if (remaining < CONFIG.MIN_QUOTA_BUFFER) {
+    Logger.log(`Stopped: remaining daily quota (${remaining}) is below MIN_QUOTA_BUFFER (${CONFIG.MIN_QUOTA_BUFFER}).`);
     return false;
   }
   if (CONFIG.MAX_DAILY_SENDS > 0) {
     const sentToday = getDailySentCount_();
     if (sentToday >= CONFIG.MAX_DAILY_SENDS) {
-      Logger.log(
-        `Stopped: Daily send cap reached (${sentToday}/${CONFIG.MAX_DAILY_SENDS}). Will resume tomorrow.`
-      );
+      Logger.log(`Stopped: daily cap reached (${sentToday}/${CONFIG.MAX_DAILY_SENDS}). Resumes tomorrow.`);
       return false;
     }
   }
   return true;
 }
 
-function hasSufficientQuota_() {
-  const remaining = MailApp.getRemainingDailyQuota();
-  if (remaining < CONFIG.MIN_QUOTA_BUFFER) {
-    Logger.log(
-      `Stopped: Remaining daily quota (${remaining}) is below MIN_QUOTA_BUFFER (${CONFIG.MIN_QUOTA_BUFFER}).`
-    );
-    return false;
+function getPause_() {
+  if (typeof PropertiesService === 'undefined') return null;
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty(PAUSE_KEY);
+  if (!raw) return null;
+  let pause;
+  try { pause = JSON.parse(raw); } catch (e) { return null; }
+  if (pause.until && getDateKeyInTimezone_() >= pause.until) {
+    props.setProperty(PAUSE_KEY, ''); // quota-type pauses lift by themselves the next day
+    Logger.log(`Automatic resume: pause "${pause.reason}" expired.`);
+    return null;
   }
-  return true;
+  return pause;
 }
 
-function isCircuitBreakerTripped_(consecutiveErrors) {
-  const limit = Number(CONFIG.MAX_CONSECUTIVE_ERRORS || 0);
-  if (limit > 0 && consecutiveErrors >= limit) {
-    Logger.log(
-      `Circuit breaker triggered after ${consecutiveErrors} consecutive send failures. Stopping batch to protect sender reputation.`
-    );
-    return true;
-  }
-  return false;
+function pauseMailer_(reason, untilTomorrow) {
+  const pause = {
+    reason: reason,
+    at: new Date().toISOString(),
+    until: untilTomorrow ? getDateKeyInTimezone_(new Date(Date.now() + 24 * 3600 * 1000)) : '',
+  };
+  PropertiesService.getScriptProperties().setProperty(PAUSE_KEY, JSON.stringify(pause));
+  Logger.log(`PAUSED: ${reason}${pause.until ? ` (auto-resume on ${pause.until})` : ' (run resumeMailer() to continue)'}`);
 }
 
-function getDateKeyInTimezone_() {
+function getDateKeyInTimezone_(date) {
+  const d = date || new Date();
   const tz = CONFIG.TIMEZONE || 'Asia/Kolkata';
   if (typeof Utilities !== 'undefined' && typeof Utilities.formatDate === 'function') {
-    return Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+    return Utilities.formatDate(d, tz, 'yyyy-MM-dd');
   }
-  return new Date().toLocaleDateString('en-CA', { timeZone: tz });
+  return d.toLocaleDateString('en-CA', { timeZone: tz });
 }
 
 function getCurrentHourInTimezone_() {
@@ -463,56 +477,32 @@ function getCurrentHourInTimezone_() {
   if (typeof Utilities !== 'undefined' && typeof Utilities.formatDate === 'function') {
     return Number(Utilities.formatDate(new Date(), tz, 'H'));
   }
-  const hourStr = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    hour: 'numeric',
-    hour12: false,
-  }).format(new Date());
-  return Number(hourStr) % 24;
+  const hour = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hour12: false }).format(new Date());
+  return Number(hour) % 24;
 }
 
 function isWithinActiveWindow_() {
-  if (!CONFIG.ACTIVE_WINDOW_ENABLED) {
-    return true;
-  }
+  if (!CONFIG.ACTIVE_WINDOW_ENABLED) return true;
   const hour = getCurrentHourInTimezone_();
   const start = Number(CONFIG.ACTIVE_WINDOW_START_HOUR);
   const end = Number(CONFIG.ACTIVE_WINDOW_END_HOUR);
-  if (start === end) {
-    return true;
-  }
-  if (start < end) {
-    return hour >= start && hour < end;
-  }
-  // Overnight window (e.g. 20 -> 6)
-  return hour >= start || hour < end;
-}
-
-function getDailyPropertyKey_() {
-  return `DAILY_SENT_${getDateKeyInTimezone_()}`;
+  if (start === end) return true;
+  if (start < end) return hour >= start && hour < end;
+  return hour >= start || hour < end; // overnight window, e.g. 20 -> 6
 }
 
 function getDailySentCount_() {
-  if (typeof PropertiesService === 'undefined') {
-    return 0;
-  }
-  const props = PropertiesService.getScriptProperties();
-  return Number(props.getProperty(getDailyPropertyKey_()) || 0);
+  if (typeof PropertiesService === 'undefined') return 0;
+  return Number(PropertiesService.getScriptProperties().getProperty(`DAILY_SENT_${getDateKeyInTimezone_()}`) || 0);
 }
 
 function incrementDailySentCount_() {
-  if (typeof PropertiesService === 'undefined') {
-    return;
-  }
+  if (typeof PropertiesService === 'undefined') return;
   const props = PropertiesService.getScriptProperties();
-  const key = getDailyPropertyKey_();
-  const next = Number(props.getProperty(key) || 0) + 1;
-  props.setProperty(key, String(next));
+  const key = `DAILY_SENT_${getDateKeyInTimezone_()}`;
+  props.setProperty(key, String(Number(props.getProperty(key) || 0) + 1));
 }
 
-/**
- * Sleeps for a randomized duration between MIN_DELAY_MS and MAX_DELAY_MS (3-6 seconds).
- */
 function sleepRandomDelay_() {
   const span = CONFIG.MAX_DELAY_MS - CONFIG.MIN_DELAY_MS + 1;
   const delayMs = CONFIG.MIN_DELAY_MS + Math.floor(Math.random() * span);
@@ -524,144 +514,262 @@ function isNearExecutionLimit_(startTime) {
   return Date.now() - startTime >= CONFIG.MAX_EXECUTION_MS;
 }
 
-/**
- * Replaces all {{Name}} placeholders safely (handles "$" in names without special-pattern issues).
- */
-function renderTemplate_(template, recipientName) {
-  return String(template || '').replace(/\{\{Name\}\}/g, () => recipientName);
-}
-
-function resolveRecipientName_(rawName) {
-  const trimmed = String(rawName == null ? '' : rawName).trim();
-  return trimmed === '' ? 'Student' : trimmed;
-}
-
-function normalizeEmail_(rawEmail) {
-  return String(rawEmail == null ? '' : rawEmail).trim().toLowerCase();
-}
-
-function isValidEmail_(email) {
-  if (!email || typeof email !== 'string') {
-    return false;
-  }
-  // Reject whitespace/commas/multiple addresses and require basic user@domain.tld structure.
-  return /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]{2,}$/.test(email);
-}
+// ---------------------------------------------------------------------------
+// Sheet access
+// ---------------------------------------------------------------------------
 
 function extractSpreadsheetId_(urlOrId) {
   const value = String(urlOrId || '').trim();
-  if (!value || value === 'PASTE_YOUR_GOOGLE_SHEET_URL_OR_ID_HERE') {
-    return '';
-  }
+  if (!value || value === 'PASTE_YOUR_GOOGLE_SHEET_URL_OR_ID_HERE') return '';
   const match = value.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
   return match ? match[1] : value;
 }
 
 function getTargetSheet() {
   const id = extractSpreadsheetId_(CONFIG.SHEET_URL_OR_ID);
-  const spreadsheet = id
-    ? SpreadsheetApp.openById(id)
-    : SpreadsheetApp.getActiveSpreadsheet();
-
+  const spreadsheet = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
   if (!spreadsheet) {
-    throw new Error(
-      'Could not open Google Sheet. Either bind this script to the Sheet or set CONFIG.SHEET_URL_OR_ID.'
-    );
+    throw new Error('Could not open the Google Sheet. Bind this script to the Sheet or set CONFIG.SHEET_URL_OR_ID.');
   }
-
   const sheet = spreadsheet.getSheetByName(CONFIG.SHEET_TAB_NAME);
   if (!sheet) {
-    throw new Error(
-      `Sheet tab "${CONFIG.SHEET_TAB_NAME}" not found. Update CONFIG.SHEET_TAB_NAME to match your tab.`
-    );
+    throw new Error(`Sheet tab "${CONFIG.SHEET_TAB_NAME}" not found. Update CONFIG.SHEET_TAB_NAME.`);
   }
   return sheet;
 }
 
-function ensureHeaders(sheet) {
-  if (sheet.getLastRow() === 0) {
-    sheet.getRange(1, 1, 1, 4).setValues([['Name', 'Email', 'Status', 'Sent At']]);
-    SpreadsheetApp.flush();
+function getColumns_() {
+  return {
+    name: columnIndex_(CONFIG.NAME_COLUMN),
+    email: columnIndex_(CONFIG.EMAIL_COLUMN),
+    status: columnIndex_(CONFIG.STATUS_COLUMN),
+    sentAt: columnIndex_(CONFIG.SENT_AT_COLUMN),
+  };
+}
+
+function columnIndex_(letter) {
+  const s = String(letter || '').trim().toUpperCase();
+  if (!/^[A-Z]{1,3}$/.test(s)) throw new Error(`Invalid column letter: "${letter}"`);
+  let n = 0;
+  for (let i = 0; i < s.length; i++) n = n * 26 + (s.charCodeAt(i) - 64);
+  return n;
+}
+
+/** Reads the header row and all data rows (columns A .. the right-most configured column). */
+function loadSheetData_(sheet) {
+  const cols = getColumns_();
+  const width = Math.max(cols.name, cols.email, cols.status, cols.sentAt);
+  const headerRow = Number(CONFIG.HEADER_ROW) || 1;
+  const lastRow = sheet.getLastRow();
+  if (lastRow < headerRow) {
+    throw new Error(`Sheet "${CONFIG.SHEET_TAB_NAME}" is empty.`);
+  }
+  const header = sheet.getRange(headerRow, 1, 1, width).getValues()[0].map(cellStr_);
+  const rows = lastRow > headerRow ? sheet.getRange(headerRow + 1, 1, lastRow - headerRow, width).getValues() : [];
+  return { cols, header, rows, firstDataRow: headerRow + 1 };
+}
+
+/** Writes "Status" / "Sent At" headers into empty columns; refuses to overwrite a real data column. */
+function ensureStatusHeaders_(sheet, data) {
+  const headerRow = Number(CONFIG.HEADER_ROW) || 1;
+  const wanted = [
+    [data.cols.status, 'Status', 'status', 'STATUS_COLUMN'],
+    [data.cols.sentAt, 'Sent At', 'sentat', 'SENT_AT_COLUMN'],
+  ];
+  let wrote = false;
+  for (const [col, title, key, setting] of wanted) {
+    const current = data.header[col - 1];
+    if (!current) {
+      sheet.getRange(headerRow, col, 1, 1).setValues([[title]]);
+      data.header[col - 1] = title;
+      wrote = true;
+    } else if (normalizeKey_(current) !== key) {
+      throw new Error(
+        `${setting} points at a column headed "${current}". Use an empty column for ${title} so no data is overwritten.`
+      );
+    }
+  }
+  if (wrote) SpreadsheetApp.flush();
+}
+
+function findPendingRows_(data, limit) {
+  const out = [];
+  for (let i = 0; i < data.rows.length && out.length < limit; i++) {
+    const row = data.rows[i];
+    if (cellStr_(row[data.cols.status - 1])) continue;
+    const email = cleanEmail_(row[data.cols.email - 1]);
+    if (!isValidEmail_(email)) continue;
+    out.push({ rowNumber: data.firstDataRow + i, email, fields: buildFields_(data.header, row, data.cols) });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Personalisation & cleaning
+// ---------------------------------------------------------------------------
+
+function cellStr_(v) {
+  return String(v == null ? '' : v).trim();
+}
+
+function normalizeKey_(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** Placeholder values for one row: every header -> cell text, plus the cleaned name as {{Name}}. */
+function buildFields_(header, row, cols) {
+  const fields = {};
+  for (let c = 0; c < header.length; c++) {
+    const key = normalizeKey_(header[c]);
+    if (key && c !== cols.status - 1 && c !== cols.sentAt - 1) {
+      fields[key] = cellStr_(row[c]).replace(/\s+/g, ' ');
+    }
+  }
+  fields.name = cleanName_(row[cols.name - 1]);
+  return fields;
+}
+
+/** Replaces {{Name}}, {{Institute Name}} etc. Accepts a fields object or (legacy) just a name string. */
+function renderTemplate_(template, fields) {
+  const map = typeof fields === 'string' ? { name: fields } : fields;
+  return String(template || '').replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (match, key) => {
+    const k = normalizeKey_(key);
+    return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : match;
+  });
+}
+
+/** Every {{placeholder}} must match a sheet header (or Name), so a typo can never reach recipients. */
+function validateTemplates_(header) {
+  const known = new Set(['name']);
+  for (const h of header) if (normalizeKey_(h)) known.add(normalizeKey_(h));
+  const unknown = [];
+  const text = `${CONFIG.SUBJECT_TEMPLATE}\n${CONFIG.BODY_TEMPLATE}`;
+  text.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (m, key) => {
+    if (!known.has(normalizeKey_(key)) && unknown.indexOf(m) === -1) unknown.push(m);
+    return m;
+  });
+  if (unknown.length) {
+    throw new Error(
+      `Unknown placeholder(s) ${unknown.join(', ')}. Available: {{Name}} and the sheet headers ` +
+      `(${header.filter(Boolean).map((h) => `{{${h}}}`).join(', ')}).`
+    );
   }
 }
+
+function cleanName_(raw) {
+  let s = cellStr_(raw).replace(/\s+/g, ' ');
+  if (!/[A-Za-z]{2,}/.test(s) || s.indexOf('@') !== -1) return CONFIG.NAME_FALLBACK;
+  if (CONFIG.FIX_NAME_CASE && (s === s.toUpperCase() || s === s.toLowerCase())) {
+    s = s.toLowerCase().replace(/(^|[\s.\-'(])([a-z])/g, (m, p, c) => p + c.toUpperCase());
+  }
+  return s;
+}
+
+function cleanEmail_(raw) {
+  let s = cellStr_(raw).toLowerCase().replace(/^mailto:/, '');
+  if (!s || !CONFIG.REPAIR_EMAILS) return s;
+  if ((s.match(/@/g) || []).length > 1) {
+    const tokens = s.split(/[\s,;/|]+/).map((t) => t.replace(/[.,;:]+$/, ''));
+    for (const t of tokens) if (isValidEmail_(t)) return t;
+    return s;
+  }
+  const at = s.indexOf('@');
+  if (at === -1) return s;
+  const local = s.slice(0, at).replace(/\s+/g, '');
+  const domain = s.slice(at + 1).trim()
+    .replace(/\s*\.\s*/g, '.')
+    .replace(/\s+/g, '.')
+    .replace(/[.,;:]+$/, '');
+  return `${local}@${DOMAIN_TYPOS[domain] || domain}`;
+}
+
+// Common misspellings seen in real lists; each one would otherwise bounce and hurt sender reputation.
+const DOMAIN_TYPOS = {
+  'gamil.com': 'gmail.com', 'gmai.com': 'gmail.com', 'gmil.com': 'gmail.com', 'gmial.com': 'gmail.com',
+  'gmal.com': 'gmail.com', 'gmaill.com': 'gmail.com', 'gmail.om': 'gmail.com', 'gmail.co': 'gmail.com',
+  'gmail.con': 'gmail.com', 'gmail.cm': 'gmail.com', 'gmail.gmail.com': 'gmail.com', 'gmai.l.com': 'gmail.com',
+  'yahoo.con': 'yahoo.com', 'yaho.com': 'yahoo.com', 'yahoo.cm': 'yahoo.com', 'rediffmail.con': 'rediffmail.com',
+};
+
+// Kept for backwards compatibility with earlier tests / callers.
+function normalizeEmail_(raw) {
+  return cellStr_(raw).toLowerCase();
+}
+
+function isValidEmail_(email) {
+  if (!email || typeof email !== 'string') return false;
+  if (email.indexOf('..') !== -1) return false;
+  return /^[^\s@,;<>()]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(email);
+}
+
+function isPlaceholderEmail_(email) {
+  return /^(your[-_.]|example)/.test(email) || /@example\.(com|org|net)$/.test(email);
+}
+
+// ---------------------------------------------------------------------------
+// Configuration checks
+// ---------------------------------------------------------------------------
 
 function validateConfiguration() {
   const activeEmail = normalizeEmail_(Session.getActiveUser().getEmail());
   const expectedEmail = normalizeEmail_(CONFIG.SENDER_EMAIL);
-  const placeholderSenders = new Set(['your-email@gitam.edu', 'your-email@gmail.com']);
 
-  if (
-    expectedEmail &&
-    !placeholderSenders.has(expectedEmail) &&
-    activeEmail &&
-    activeEmail !== expectedEmail
-  ) {
+  if (expectedEmail && !isPlaceholderEmail_(expectedEmail) && activeEmail && activeEmail !== expectedEmail) {
     throw new Error(
       `Active account (${activeEmail}) does not match CONFIG.SENDER_EMAIL (${expectedEmail}). ` +
-      'Run and authorize this script from the configured Google account.'
+      'Run and authorise this script from the configured Google account.'
     );
   }
 
-  const isGmailSender =
-    CONFIG.ACCOUNT_MODE === 'gmail.com' || expectedEmail.endsWith('@gmail.com');
+  const isGmailSender = CONFIG.ACCOUNT_MODE === 'gmail.com' || /@gmail\.com$/.test(expectedEmail);
   if (isGmailSender && Number(CONFIG.MIN_QUOTA_BUFFER) >= 100) {
     throw new Error(
-      'Personal @gmail.com accounts have a 100/day MailApp quota, so MIN_QUOTA_BUFFER >= 100 will block all sends. ' +
+      'Personal @gmail.com accounts have a 100/day MailApp quota, so MIN_QUOTA_BUFFER >= 100 blocks all sends. ' +
       'Use config.gmail.template.json (MIN_QUOTA_BUFFER: 15, MAX_DAILY_SENDS: 75, BATCH_SIZE: 5).'
     );
   }
 
   if (CONFIG.TEST_MODE) {
-    const placeholderTestEmails = new Set([
-      'your-test-email-1@gitam.edu',
-      'your-personal-email@gmail.com',
-    ]);
-    const hasPlaceholder = (CONFIG.TEST_EMAILS || []).some((e) =>
-      placeholderTestEmails.has(normalizeEmail_(e))
-    );
-    if (hasPlaceholder) {
-      throw new Error(
-        'Replace placeholder emails in CONFIG.TEST_EMAILS with your real test email addresses before running Phase 1.'
-      );
+    const bad = (CONFIG.TEST_EMAILS || []).filter((e) => isPlaceholderEmail_(normalizeEmail_(e)));
+    if (bad.length) {
+      throw new Error(`Replace the placeholder test address(es) ${bad.join(', ')} with your own addresses.`);
     }
   }
 
+  const cols = getColumns_();
+  const used = [cols.name, cols.email, cols.status, cols.sentAt];
+  if (new Set(used).size !== used.length) {
+    throw new Error('NAME_COLUMN, EMAIL_COLUMN, STATUS_COLUMN and SENT_AT_COLUMN must be four different columns.');
+  }
   if (!ALLOWED_TRIGGER_MINUTES.includes(Number(CONFIG.TRIGGER_INTERVAL_MINUTES))) {
-    throw new Error(
-      `CONFIG.TRIGGER_INTERVAL_MINUTES (${CONFIG.TRIGGER_INTERVAL_MINUTES}) must be one of: ${ALLOWED_TRIGGER_MINUTES.join(', ')}.`
-    );
+    throw new Error(`TRIGGER_INTERVAL_MINUTES must be one of: ${ALLOWED_TRIGGER_MINUTES.join(', ')}.`);
   }
   if (CONFIG.MIN_DELAY_MS < 0 || CONFIG.MAX_DELAY_MS < CONFIG.MIN_DELAY_MS) {
     throw new Error('Invalid delay bounds: MAX_DELAY_MS must be >= MIN_DELAY_MS >= 0.');
   }
-  if (CONFIG.BATCH_SIZE < 1) {
-    throw new Error('CONFIG.BATCH_SIZE must be at least 1.');
-  }
-  if (!String(CONFIG.SENDER_NAME || '').trim()) {
-    throw new Error('CONFIG.SENDER_NAME must not be empty.');
-  }
-  if (!String(CONFIG.SUBJECT_TEMPLATE || '').trim()) {
-    throw new Error('CONFIG.SUBJECT_TEMPLATE must not be empty.');
-  }
-  if (!String(CONFIG.BODY_TEMPLATE || '').trim()) {
-    throw new Error('CONFIG.BODY_TEMPLATE must not be empty.');
+  if (CONFIG.BATCH_SIZE < 1) throw new Error('CONFIG.BATCH_SIZE must be at least 1.');
+  for (const key of ['SENDER_NAME', 'SUBJECT_TEMPLATE', 'BODY_TEMPLATE', 'NAME_FALLBACK']) {
+    if (!String(CONFIG[key] || '').trim()) throw new Error(`CONFIG.${key} must not be empty.`);
   }
 }
 
-// Export for local Node.js verification only (ignored in Google Apps Script runtime).
+// Export for local Node.js tests only (ignored by Google Apps Script).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     CONFIG,
-    COLUMNS,
+    STATUS,
     sendAutomatedBatch,
     installTrigger,
     uninstallTriggers,
     checkQuotaStatus,
-    setupTargetSheetHeaders,
+    previewNextEmails,
+    resumeMailer,
     renderTemplate_,
-    resolveRecipientName_,
+    cleanName_,
+    cleanEmail_,
     normalizeEmail_,
     isValidEmail_,
+    columnIndex_,
     extractSpreadsheetId_,
     isWithinActiveWindow_,
   };
